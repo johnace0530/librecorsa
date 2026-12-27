@@ -1,4 +1,4 @@
-name: Low-Spec LibreCorsa APK
+name: Build Offline LibreCorsa APK
 
 on:
   workflow_dispatch:
@@ -135,12 +135,20 @@ jobs:
             fs.mkdirSync("out/play", { recursive: true });
             fs.copyFileSync("out/play.html", "out/play/index.html");
           }
+          if (fs.existsSync("out/play/index.html") && !fs.existsSync("out/play.html")) {
+            fs.copyFileSync("out/play/index.html", "out/play.html");
+          }
           const tune = [
             "(()=>{",
             "try{Object.defineProperty(window,\"devicePixelRatio\",{configurable:true,get:()=>0.75})}catch(e){}",
             "const o=HTMLCanvasElement.prototype.getContext;",
             "HTMLCanvasElement.prototype.getContext=function(t,a){if(t===\"webgl2\"||t===\"webgl\")a=Object.assign({},a||{},{antialias:false,powerPreference:\"low-power\",preserveDrawingBuffer:false,desynchronized:true});return o.call(this,t,a)};",
-            "document.addEventListener(\"click\",function(ev){const a=ev.target&&ev.target.closest&&ev.target.closest(\"a[href]\");if(!a)return;const u=new URL(a.getAttribute(\"href\"),location.href);if(u.origin===location.origin&&u.pathname===\"/play\"){ev.preventDefault();location.href=\"/play/\"+u.search+u.hash;}},true);",
+            "const fixPlay=function(raw){if(!raw)return null;try{const u=new URL(String(raw),location.href);if(u.origin===location.origin&&(u.pathname===\"/play\"||u.pathname===\"/play/\")){return \"/play/index.html\"+u.search+u.hash;}}catch(e){}return null;};",
+            "const origPush=history.pushState.bind(history);",
+            "history.pushState=function(st,ti,url){const target=fixPlay(url);if(target&&location.pathname!==\"/play/index.html\"){location.href=target;return;}return origPush(st,ti,url);};",
+            "const origRep=history.replaceState.bind(history);",
+            "history.replaceState=function(st,ti,url){const target=fixPlay(url);if(target&&location.pathname!==\"/play/index.html\"){location.href=target;return;}return origRep(st,ti,url);};",
+            "document.addEventListener(\"click\",function(ev){const a=ev.target&&ev.target.closest&&ev.target.closest(\"a[href]\");if(!a)return;const target=fixPlay(a.getAttribute(\"href\"));if(target){ev.preventDefault();ev.stopPropagation();location.href=target;}},true);",
             "})();"
           ].join("");
           fs.writeFileSync("out/tune.js", tune);
