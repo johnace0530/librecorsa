@@ -100,8 +100,14 @@ jobs:
             if (!fs.existsSync(out)) {
               const res = await fetch(base + "/" + rel);
               if (!res.ok) return;
+              const ct = (res.headers.get("content-type") || "").toLowerCase();
+              if (ct.includes("text/html")) return;
+              const buf = Buffer.from(await res.arrayBuffer());
+              const head = buf.subarray(0, 16).toString("utf8").trim().toLowerCase();
+              if (head.startsWith("<!doctype") || head.startsWith("<html")) return;
+              if (rel.endsWith(".glb") && buf.subarray(0, 4).toString("utf8") !== "glTF") return;
               fs.mkdirSync(path.dirname(out), { recursive: true });
-              fs.writeFileSync(out, Buffer.from(await res.arrayBuffer()));
+              fs.writeFileSync(out, buf);
             }
             if (rel.endsWith(".json")) {
               try {
@@ -141,6 +147,11 @@ jobs:
           const tune = [
             "(()=>{",
             "try{Object.defineProperty(window,\"devicePixelRatio\",{configurable:true,get:()=>0.75})}catch(e){}",
+            "const showErr=function(msg){try{let el=document.getElementById(\"lc-dbg\");if(!el){el=document.createElement(\"pre\");el.id=\"lc-dbg\";el.style.cssText=\"position:fixed;bottom:4px;left:4px;right:4px;z-index:999999;background:rgba(0,0,0,.85);color:#ff8;font:11px monospace;padding:6px;margin:0;white-space:pre-wrap;max-height:35vh;overflow:auto\";document.body.appendChild(el);}el.textContent+=String(msg)+\"\\n\";}catch(e){}};",
+            "window.addEventListener(\"error\",e=>showErr(\"ERR: \"+(e.message||e.type)+\" @ \"+(e.filename||\"\")));",
+            "window.addEventListener(\"unhandledrejection\",e=>showErr(\"REJ: \"+(e.reason&&e.reason.message?e.reason.message:e.reason)));",
+            "const OrigW=window.Worker;",
+            "if(OrigW){window.Worker=function(u,opts){const w=new OrigW(u,opts);w.addEventListener(\"error\",e=>showErr(\"WORKER: \"+(e.message||\"failed\")+\" (\"+u+\")\"));return w;};window.Worker.prototype=OrigW.prototype;}",
             "const o=HTMLCanvasElement.prototype.getContext;",
             "HTMLCanvasElement.prototype.getContext=function(t,a){if(t===\"webgl2\"||t===\"webgl\")a=Object.assign({},a||{},{antialias:false,powerPreference:\"low-power\",preserveDrawingBuffer:false,desynchronized:true});return o.call(this,t,a)};",
             "const fixPlay=function(raw){if(!raw)return null;try{const u=new URL(String(raw),location.href);if(u.origin===location.origin&&(u.pathname===\"/play\"||u.pathname===\"/play/\")){return \"/play/index.html\"+u.search+u.hash;}}catch(e){}return null;};",
@@ -174,20 +185,3 @@ jobs:
           const fs = require("fs");
           const m = "android/app/src/main/AndroidManifest.xml";
           let xml = fs.readFileSync(m, "utf8");
-          if (!xml.includes("appCategory")) xml = xml.replace("<application", "<application android:appCategory=\"game\"");
-          if (!xml.includes("largeHeap")) xml = xml.replace("<application", "<application android:largeHeap=\"true\"");
-          if (!xml.includes("hardwareAccelerated")) xml = xml.replace("<application", "<application android:hardwareAccelerated=\"true\"");
-          if (!xml.includes("screenOrientation")) xml = xml.replace("<activity", "<activity android:screenOrientation=\"sensorLandscape\"");
-          fs.writeFileSync(m, xml);
-          const f = "android/app/build.gradle";
-          let t = fs.readFileSync(f, "utf8");
-          t = t.replace("defaultConfig {", "defaultConfig {\n        ndk { abiFilters \"arm64-v8a\" }");
-          t = t.replace("android {", "android {\n    androidResources { noCompress = [] }\n    packaging { jniLibs { useLegacyPackaging = true } }");
-          fs.writeFileSync(f, t);
-          '
-          cd android && chmod +x gradlew && ./gradlew assembleDebug --no-daemon
-      - uses: actions/upload-artifact@v4
-        with:
-          name: librecorsa-offline-arm64-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
-          compression-level: 9
