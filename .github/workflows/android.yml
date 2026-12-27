@@ -1,4 +1,4 @@
-name: Low-End LibreCorsa 
+name: Low-Spec LibreCorsa APK
 
 on:
   workflow_dispatch:
@@ -27,14 +27,21 @@ jobs:
         run: |
           node -e '
           const fs = require("fs");
-          if (!fs.existsSync("capacitor.config.json")) {
-            fs.writeFileSync("capacitor.config.json", JSON.stringify({
-              appId: "org.librecorsa.offline",
-              appName: "LibreCorsa Offline 3D",
-              webDir: "out",
-              server: { androidScheme: "https", hostname: "librecorsa.local", cleartext: false },
-              android: { allowMixedContent: false, backgroundColor: "#0b0d10", captureInput: true }
-            }, null, 2));
+          fs.writeFileSync("capacitor.config.json", JSON.stringify({
+            appId: "org.librecorsa.offline",
+            appName: "LibreCorsa Offline 3D",
+            webDir: "out",
+            server: { androidScheme: "https", hostname: "librecorsa.local", cleartext: false },
+            android: { allowMixedContent: false, backgroundColor: "#0b0d10", captureInput: true }
+          }, null, 2));
+          for (const cfg of ["next.config.ts", "next.config.mjs", "next.config.js"]) {
+            if (fs.existsSync(cfg)) {
+              let s = fs.readFileSync(cfg, "utf8");
+              if (!s.includes("trailingSlash")) {
+                s = s.replace(/output\s*:\s*["\x27]export["\x27]\s*,?/, "output: \"export\", trailingSlash: true,");
+                fs.writeFileSync(cfg, s);
+              }
+            }
           }
           '
       - name: Install and fetch dev content plus Las Vegas Strip Circuit
@@ -64,7 +71,6 @@ jobs:
             }
           };
           walkSrc("src");
-          console.log("Candidate LV Strip track IDs:", Array.from(ids));
           const seen = new Set();
           const queue = new Set();
           for (const id of ids) {
@@ -96,7 +102,6 @@ jobs:
               if (!res.ok) return;
               fs.mkdirSync(path.dirname(out), { recursive: true });
               fs.writeFileSync(out, Buffer.from(await res.arrayBuffer()));
-              console.log("Fetched:", rel);
             }
             if (rel.endsWith(".json")) {
               try {
@@ -126,7 +131,19 @@ jobs:
           node -e '
           const fs = require("fs");
           const path = require("path");
-          fs.writeFileSync("out/tune.js", "(()=>{try{Object.defineProperty(window,\"devicePixelRatio\",{configurable:true,get:()=>0.75})}catch(e){}const o=HTMLCanvasElement.prototype.getContext;HTMLCanvasElement.prototype.getContext=function(t,a){if(t===\"webgl2\"||t===\"webgl\")a=Object.assign({},a||{},{antialias:false,powerPreference:\"low-power\",preserveDrawingBuffer:false,desynchronized:true});return o.call(this,t,a)};})();");
+          if (fs.existsSync("out/play.html") && !fs.existsSync("out/play/index.html")) {
+            fs.mkdirSync("out/play", { recursive: true });
+            fs.copyFileSync("out/play.html", "out/play/index.html");
+          }
+          const tune = [
+            "(()=>{",
+            "try{Object.defineProperty(window,\"devicePixelRatio\",{configurable:true,get:()=>0.75})}catch(e){}",
+            "const o=HTMLCanvasElement.prototype.getContext;",
+            "HTMLCanvasElement.prototype.getContext=function(t,a){if(t===\"webgl2\"||t===\"webgl\")a=Object.assign({},a||{},{antialias:false,powerPreference:\"low-power\",preserveDrawingBuffer:false,desynchronized:true});return o.call(this,t,a)};",
+            "document.addEventListener(\"click\",function(ev){const a=ev.target&&ev.target.closest&&ev.target.closest(\"a[href]\");if(!a)return;const u=new URL(a.getAttribute(\"href\"),location.href);if(u.origin===location.origin&&u.pathname===\"/play\"){ev.preventDefault();location.href=\"/play/\"+u.search+u.hash;}},true);",
+            "})();"
+          ].join("");
+          fs.writeFileSync("out/tune.js", tune);
           const walk = d => fs.readdirSync(d, { withFileTypes: true }).forEach(e => {
             const p = path.join(d, e.name);
             if (e.isDirectory()) walk(p);
