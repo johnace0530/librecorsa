@@ -1,4 +1,4 @@
-name: Low-Spec LibreCorsa 
+name: Low-End LibreCorsa 
 
 on:
   workflow_dispatch:
@@ -37,10 +37,80 @@ jobs:
             }, null, 2));
           }
           '
-      - name: Install and fetch
+      - name: Install and fetch dev content plus Las Vegas Strip Circuit
         run: |
           npm ci
           npm run fetch-dev-content
+          node -e '
+          const fs = require("fs");
+          const path = require("path");
+          const base = "https://librecorsa.org";
+          const ids = new Set(["las_vegas", "las-vegas", "las_vegas_strip", "lv_strip", "vegas"]);
+          const walkSrc = (d) => {
+            if (!fs.existsSync(d)) return;
+            for (const ent of fs.readdirSync(d, { withFileTypes: true })) {
+              const p = path.join(d, ent.name);
+              if (ent.isDirectory()) walkSrc(p);
+              else if (/\.(ts|tsx|js|mjs|json)$/.test(ent.name)) {
+                const txt = fs.readFileSync(p, "utf8");
+                for (const m of txt.matchAll(/tracks\/([a-z0-9_-]+)/gi)) {
+                  const id = m[1];
+                  if (/vegas|lv_?strip/i.test(id) && !/speed/i.test(id)) ids.add(id);
+                }
+                for (const m of txt.matchAll(/["\x27]([a-z0-9_-]*(?:las[_-]?vegas|lv[_-]?strip)[a-z0-9_-]*)["\x27]/gi)) {
+                  if (!/speed/i.test(m[1])) ids.add(m[1]);
+                }
+              }
+            }
+          };
+          walkSrc("src");
+          console.log("Candidate LV Strip track IDs:", Array.from(ids));
+          const seen = new Set();
+          const queue = new Set();
+          for (const id of ids) {
+            queue.add("tracks/" + id + "/track_data.json");
+            queue.add("ai/" + id + ".json");
+            queue.add("ai/" + id + "/racing_line.json");
+          }
+          const addVal = (dir, v) => {
+            if (typeof v !== "string" || !v || v.startsWith("http") || v.startsWith("data:")) return;
+            const clean = v.replace(/^\.?\//, "");
+            if (!clean.includes(".") || clean.includes(" ")) return;
+            if (/^(tracks|cars|ai|audio|textures|env|sky)\//.test(clean)) queue.add(clean);
+            else queue.add(dir + "/" + clean);
+          };
+          const scan = (dir, obj) => {
+            if (!obj || typeof obj !== "object") return;
+            if (Array.isArray(obj)) { obj.forEach(x => scan(dir, x)); return; }
+            for (const v of Object.values(obj)) {
+              if (typeof v === "string") addVal(dir, v);
+              else scan(dir, v);
+            }
+          };
+          async function grab(rel) {
+            if (seen.has(rel)) return;
+            seen.add(rel);
+            const out = path.join("public", rel);
+            if (!fs.existsSync(out)) {
+              const res = await fetch(base + "/" + rel);
+              if (!res.ok) return;
+              fs.mkdirSync(path.dirname(out), { recursive: true });
+              fs.writeFileSync(out, Buffer.from(await res.arrayBuffer()));
+              console.log("Fetched:", rel);
+            }
+            if (rel.endsWith(".json")) {
+              try {
+                const json = JSON.parse(fs.readFileSync(out, "utf8"));
+                scan(path.posix.dirname(rel), json);
+              } catch (e) {}
+            }
+          }
+          (async () => {
+            for (let pass = 0; pass < 4; pass++) {
+              for (const rel of Array.from(queue)) await grab(rel);
+            }
+          })();
+          '
           npm run compress-tracks --if-present || true
       - name: Optimize GLB textures
         run: |
@@ -49,6 +119,8 @@ jobs:
             npx gltf-transform optimize "$glb" "$glb.tmp" --compress meshopt --texture-compress webp --texture-size 512 --simplify false --join false --flatten false && mv "$glb.tmp" "$glb" || rm -f "$glb.tmp"
           done
       - name: Build and tune WebGL2
+        env:
+          NEXT_PUBLIC_HOSTED_CONTENT: "1"
         run: |
           npm run build
           node -e '
