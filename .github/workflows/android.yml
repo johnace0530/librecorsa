@@ -1,4 +1,4 @@
-name: Low-Spec LibreCorsa
+name: Low-Spec LibreCorsa 
 
 on:
   workflow_dispatch:
