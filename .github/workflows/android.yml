@@ -1,4 +1,4 @@
-name: Build Offline LibreCorsa APK
+name: Low-Spec LibreCorsa
 
 on:
   workflow_dispatch:
