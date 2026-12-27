@@ -1,0 +1,17 @@
+{
+  "appId": "org.librecorsa.offline",
+  "appName": "LibreCorsa Offline 3D",
+  "webDir": "out",
+  "bundledWebRuntime": false,
+  "server": {
+    "androidScheme": "https",
+    "hostname": "librecorsa.local",
+    "cleartext": false
+  },
+  "android": {
+    "allowMixedContent": false,
+    "backgroundColor": "#0b0d10",
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false
+  }
+}
