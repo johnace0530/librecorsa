@@ -1,0 +1,96 @@
+name: Build Offline LibreCorsa APK
+
+on:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+      - uses: actions/setup-java@v4
+        with:
+          distribution: "temurin"
+          java-version: "21"
+      - name: Android SDK
+        run: |
+          SDK_DIR="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
+      - name: Configs
+        run: |
+          node -e '
+          const fs = require("fs");
+          if (!fs.existsSync("capacitor.config.json")) {
+            fs.writeFileSync("capacitor.config.json", JSON.stringify({
+              appId: "org.librecorsa.offline",
+              appName: "LibreCorsa Offline 3D",
+              webDir: "out",
+              server: { androidScheme: "https", hostname: "librecorsa.local", cleartext: false },
+              android: { allowMixedContent: false, backgroundColor: "#0b0d10", captureInput: true }
+            }, null, 2));
+          }
+          '
+      - name: Install and fetch
+        run: |
+          npm ci
+          npm run fetch-dev-content
+          npm run compress-tracks --if-present || true
+      - name: Optimize GLB textures
+        run: |
+          npm install --no-save @gltf-transform/cli sharp
+          find public -type f -name "*.glb" ! -iname "*phys*" ! -iname "*collid*" | while read -r glb; do
+            npx gltf-transform optimize "$glb" "$glb.tmp" --compress meshopt --texture-compress webp --texture-size 512 --simplify false --join false --flatten false && mv "$glb.tmp" "$glb" || rm -f "$glb.tmp"
+          done
+      - name: Build and tune WebGL2
+        run: |
+          npm run build
+          node -e '
+          const fs = require("fs");
+          const path = require("path");
+          fs.writeFileSync("out/tune.js", "(()=>{try{Object.defineProperty(window,\"devicePixelRatio\",{configurable:true,get:()=>0.75})}catch(e){}const o=HTMLCanvasElement.prototype.getContext;HTMLCanvasElement.prototype.getContext=function(t,a){if(t===\"webgl2\"||t===\"webgl\")a=Object.assign({},a||{},{antialias:false,powerPreference:\"low-power\",preserveDrawingBuffer:false,desynchronized:true});return o.call(this,t,a)};})();");
+          const walk = d => fs.readdirSync(d, { withFileTypes: true }).forEach(e => {
+            const p = path.join(d, e.name);
+            if (e.isDirectory()) walk(p);
+            else if (p.endsWith(".html")) {
+              const s = fs.readFileSync(p, "utf8");
+              if (!s.includes("tune.js")) fs.writeFileSync(p, s.replace("<head>", "<head><script src=\"/tune.js\"></script>"));
+            }
+          });
+          walk("out");
+          '
+          find out -type f \( -name "*.map" -o -name "*.gz" -o -name "*.br" \) -delete
+          rm -f out/sw.js
+      - name: Capacitor and Gradle build
+        run: |
+          npm install --no-save @capacitor/core @capacitor/cli @capacitor/android
+          rm -rf android
+          npx cap add android
+          npx cap sync android
+          node -e '
+          const fs = require("fs");
+          const m = "android/app/src/main/AndroidManifest.xml";
+          let xml = fs.readFileSync(m, "utf8");
+          if (!xml.includes("appCategory")) xml = xml.replace("<application", "<application android:appCategory=\"game\"");
+          if (!xml.includes("largeHeap")) xml = xml.replace("<application", "<application android:largeHeap=\"true\"");
+          if (!xml.includes("hardwareAccelerated")) xml = xml.replace("<application", "<application android:hardwareAccelerated=\"true\"");
+          if (!xml.includes("screenOrientation")) xml = xml.replace("<activity", "<activity android:screenOrientation=\"sensorLandscape\"");
+          fs.writeFileSync(m, xml);
+          const f = "android/app/build.gradle";
+          let t = fs.readFileSync(f, "utf8");
+          t = t.replace("defaultConfig {", "defaultConfig {\n        ndk { abiFilters \"arm64-v8a\" }");
+          t = t.replace("android {", "android {\n    androidResources { noCompress = [] }\n    packaging { jniLibs { useLegacyPackaging = true } }");
+          fs.writeFileSync(f, t);
+          '
+          cd android && chmod +x gradlew && ./gradlew assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: librecorsa-offline-arm64-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          compression-level: 9
