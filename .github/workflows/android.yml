@@ -25,103 +25,72 @@ jobs:
           yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --licenses >/dev/null 2>&1 || true
       - name: Configs
         run: |
-          node -e '
-          const fs = require("fs");
-          fs.writeFileSync("capacitor.config.json", JSON.stringify({
-            appId: "org.librecorsa.offline",
-            appName: "LibreCorsa Offline 3D",
-            webDir: "out",
-            server: { androidScheme: "https", hostname: "librecorsa.local", cleartext: false },
-            android: { allowMixedContent: false, backgroundColor: "#0b0d10", captureInput: true }
-          }, null, 2));
-          for (const cfg of ["next.config.ts", "next.config.mjs", "next.config.js"]) {
-            if (fs.existsSync(cfg)) {
-              let s = fs.readFileSync(cfg, "utf8");
-              if (!s.includes("trailingSlash")) {
-                s = s.replace(/output\s*:\s*["\x27]export["\x27]\s*,?/, "output: \"export\", trailingSlash: true,");
-                fs.writeFileSync(cfg, s);
-              }
-            }
-          }
-          '
+          printf '%s\n' '{"appId":"org.librecorsa.offline","appName":"LibreCorsa Offline 3D","webDir":"out","server":{"androidScheme":"https","hostname":"librecorsa.local","cleartext":false},"android":{"allowMixedContent":false,"backgroundColor":"#0b0d10","captureInput":true}}' > capacitor.config.json
+          for cfg in next.config.ts next.config.mjs next.config.js; do
+            [ -f "$cfg" ] && ! grep -q "trailingSlash" "$cfg" && sed -i 's/output[[:space:]]*:[[:space:]]*["'\'']export["'\'']/output: "export", trailingSlash: true/' "$cfg" || true
+          done
       - name: Install and fetch dev content plus Las Vegas Strip Circuit
         run: |
           npm ci
           npm run fetch-dev-content
-          node -e '
-          const fs = require("fs");
-          const path = require("path");
+          cat << 'EOF' > fetch_lv.mjs
+          import fs from "node:fs";
+          import path from "node:path";
           const base = "https://librecorsa.org";
           const ids = new Set(["las_vegas", "las-vegas", "las_vegas_strip", "lv_strip", "vegas"]);
-          const walkSrc = (d) => {
+          const walk = (d) => {
             if (!fs.existsSync(d)) return;
-            for (const ent of fs.readdirSync(d, { withFileTypes: true })) {
-              const p = path.join(d, ent.name);
-              if (ent.isDirectory()) walkSrc(p);
-              else if (/\.(ts|tsx|js|mjs|json)$/.test(ent.name)) {
-                const txt = fs.readFileSync(p, "utf8");
-                for (const m of txt.matchAll(/tracks\/([a-z0-9_-]+)/gi)) {
-                  const id = m[1];
-                  if (/vegas|lv_?strip/i.test(id) && !/speed/i.test(id)) ids.add(id);
-                }
-                for (const m of txt.matchAll(/["\x27]([a-z0-9_-]*(?:las[_-]?vegas|lv[_-]?strip)[a-z0-9_-]*)["\x27]/gi)) {
-                  if (!/speed/i.test(m[1])) ids.add(m[1]);
+            for (const e of fs.readdirSync(d, { withFileTypes: true })) {
+              const p = path.join(d, e.name);
+              if (e.isDirectory()) walk(p);
+              else if (/\.(ts|tsx|js|mjs|json)$/.test(e.name)) {
+                const t = fs.readFileSync(p, "utf8");
+                for (const m of t.matchAll(/tracks\/([a-z0-9_-]+)/gi)) {
+                  if (/vegas|lv_?strip/i.test(m[1]) && !/speed/i.test(m[1])) ids.add(m[1]);
                 }
               }
             }
           };
-          walkSrc("src");
+          walk("src");
           const seen = new Set();
-          const queue = new Set();
+          const q = new Set();
           for (const id of ids) {
-            queue.add("tracks/" + id + "/track_data.json");
-            queue.add("ai/" + id + ".json");
-            queue.add("ai/" + id + "/racing_line.json");
+            q.add("tracks/" + id + "/track_data.json");
+            q.add("ai/" + id + ".json");
+            q.add("ai/" + id + "/racing_line.json");
           }
-          const addVal = (dir, v) => {
-            if (typeof v !== "string" || !v || v.startsWith("http") || v.startsWith("data:")) return;
-            const clean = v.replace(/^\.?\//, "");
-            if (!clean.includes(".") || clean.includes(" ")) return;
-            if (/^(tracks|cars|ai|audio|textures|env|sky)\//.test(clean)) queue.add(clean);
-            else queue.add(dir + "/" + clean);
-          };
-          const scan = (dir, obj) => {
-            if (!obj || typeof obj !== "object") return;
-            if (Array.isArray(obj)) { obj.forEach(x => scan(dir, x)); return; }
-            for (const v of Object.values(obj)) {
-              if (typeof v === "string") addVal(dir, v);
-              else scan(dir, v);
+          const scan = (dir, o) => {
+            if (!o || typeof o !== "object") return;
+            if (Array.isArray(o)) { o.forEach((x) => scan(dir, x)); return; }
+            for (const v of Object.values(o)) {
+              if (typeof v === "string" && v && !v.startsWith("http") && !v.startsWith("data:") && v.includes(".") && !v.includes(" ")) {
+                const c = v.replace(/^\.?\//, "");
+                q.add(/^(tracks|cars|ai|audio|textures|env|sky)\//.test(c) ? c : dir + "/" + c);
+              } else scan(dir, v);
             }
           };
-          async function grab(rel) {
-            if (seen.has(rel)) return;
-            seen.add(rel);
-            const out = path.join("public", rel);
-            if (!fs.existsSync(out)) {
-              const res = await fetch(base + "/" + rel);
-              if (!res.ok) return;
-              const ct = (res.headers.get("content-type") || "").toLowerCase();
-              if (ct.includes("text/html")) return;
-              const buf = Buffer.from(await res.arrayBuffer());
-              const head = buf.subarray(0, 16).toString("utf8").trim().toLowerCase();
-              if (head.startsWith("<!doctype") || head.startsWith("<html")) return;
-              if (rel.endsWith(".glb") && buf.subarray(0, 4).toString("utf8") !== "glTF") return;
-              fs.mkdirSync(path.dirname(out), { recursive: true });
-              fs.writeFileSync(out, buf);
-            }
-            if (rel.endsWith(".json")) {
-              try {
-                const json = JSON.parse(fs.readFileSync(out, "utf8"));
-                scan(path.posix.dirname(rel), json);
-              } catch (e) {}
+          for (let i = 0; i < 4; i++) {
+            for (const rel of Array.from(q)) {
+              if (seen.has(rel)) continue;
+              seen.add(rel);
+              const out = path.join("public", rel);
+              if (!fs.existsSync(out)) {
+                const r = await fetch(base + "/" + rel);
+                if (!r.ok || (r.headers.get("content-type") || "").toLowerCase().includes("text/html")) continue;
+                const b = Buffer.from(await r.arrayBuffer());
+                const h = b.subarray(0, 16).toString("utf8").trim().toLowerCase();
+                if (h.startsWith("<!doctype") || h.startsWith("<html")) continue;
+                if (rel.endsWith(".glb") && b.subarray(0, 4).toString("utf8") !== "glTF") continue;
+                fs.mkdirSync(path.dirname(out), { recursive: true });
+                fs.writeFileSync(out, b);
+              }
+              if (rel.endsWith(".json")) {
+                try { scan(path.posix.dirname(rel), JSON.parse(fs.readFileSync(out, "utf8"))); } catch {}
+              }
             }
           }
-          (async () => {
-            for (let pass = 0; pass < 4; pass++) {
-              for (const rel of Array.from(queue)) await grab(rel);
-            }
-          })();
-          '
+          EOF
+          node fetch_lv.mjs && rm -f fetch_lv.mjs
           npm run compress-tracks --if-present || true
       - name: Optimize GLB textures
         run: |
@@ -134,45 +103,10 @@ jobs:
           NEXT_PUBLIC_HOSTED_CONTENT: "1"
         run: |
           npm run build
-          node -e '
-          const fs = require("fs");
-          const path = require("path");
-          if (fs.existsSync("out/play.html") && !fs.existsSync("out/play/index.html")) {
-            fs.mkdirSync("out/play", { recursive: true });
-            fs.copyFileSync("out/play.html", "out/play/index.html");
-          }
-          if (fs.existsSync("out/play/index.html") && !fs.existsSync("out/play.html")) {
-            fs.copyFileSync("out/play/index.html", "out/play.html");
-          }
-          const tune = [
-            "(()=>{",
-            "try{Object.defineProperty(window,\"devicePixelRatio\",{configurable:true,get:()=>0.75})}catch(e){}",
-            "const showErr=function(msg){try{let el=document.getElementById(\"lc-dbg\");if(!el){el=document.createElement(\"pre\");el.id=\"lc-dbg\";el.style.cssText=\"position:fixed;bottom:4px;left:4px;right:4px;z-index:999999;background:rgba(0,0,0,.85);color:#ff8;font:11px monospace;padding:6px;margin:0;white-space:pre-wrap;max-height:35vh;overflow:auto\";document.body.appendChild(el);}el.textContent+=String(msg)+\"\\n\";}catch(e){}};",
-            "window.addEventListener(\"error\",e=>showErr(\"ERR: \"+(e.message||e.type)+\" @ \"+(e.filename||\"\")));",
-            "window.addEventListener(\"unhandledrejection\",e=>showErr(\"REJ: \"+(e.reason&&e.reason.message?e.reason.message:e.reason)));",
-            "const OrigW=window.Worker;",
-            "if(OrigW){window.Worker=function(u,opts){const w=new OrigW(u,opts);w.addEventListener(\"error\",e=>showErr(\"WORKER: \"+(e.message||\"failed\")+\" (\"+u+\")\"));return w;};window.Worker.prototype=OrigW.prototype;}",
-            "const o=HTMLCanvasElement.prototype.getContext;",
-            "HTMLCanvasElement.prototype.getContext=function(t,a){if(t===\"webgl2\"||t===\"webgl\")a=Object.assign({},a||{},{antialias:false,powerPreference:\"low-power\",preserveDrawingBuffer:false,desynchronized:true});return o.call(this,t,a)};",
-            "const fixPlay=function(raw){if(!raw)return null;try{const u=new URL(String(raw),location.href);if(u.origin===location.origin&&(u.pathname===\"/play\"||u.pathname===\"/play/\")){return \"/play/index.html\"+u.search+u.hash;}}catch(e){}return null;};",
-            "const origPush=history.pushState.bind(history);",
-            "history.pushState=function(st,ti,url){const target=fixPlay(url);if(target&&location.pathname!==\"/play/index.html\"){location.href=target;return;}return origPush(st,ti,url);};",
-            "const origRep=history.replaceState.bind(history);",
-            "history.replaceState=function(st,ti,url){const target=fixPlay(url);if(target&&location.pathname!==\"/play/index.html\"){location.href=target;return;}return origRep(st,ti,url);};",
-            "document.addEventListener(\"click\",function(ev){const a=ev.target&&ev.target.closest&&ev.target.closest(\"a[href]\");if(!a)return;const target=fixPlay(a.getAttribute(\"href\"));if(target){ev.preventDefault();ev.stopPropagation();location.href=target;}},true);",
-            "})();"
-          ].join("");
-          fs.writeFileSync("out/tune.js", tune);
-          const walk = d => fs.readdirSync(d, { withFileTypes: true }).forEach(e => {
-            const p = path.join(d, e.name);
-            if (e.isDirectory()) walk(p);
-            else if (p.endsWith(".html")) {
-              const s = fs.readFileSync(p, "utf8");
-              if (!s.includes("tune.js")) fs.writeFileSync(p, s.replace("<head>", "<head><script src=\"/tune.js\"></script>"));
-            }
-          });
-          walk("out");
-          '
+          [ -f out/play.html ] && [ ! -f out/play/index.html ] && mkdir -p out/play && cp out/play.html out/play/index.html || true
+          [ -f out/play/index.html ] && [ ! -f out/play.html ] && cp out/play/index.html out/play.html || true
+          printf '%s\n' '(()=>{try{Object.defineProperty(window,"devicePixelRatio",{configurable:true,get:()=>0.75})}catch{}const s=m=>{let e=document.getElementById("lc-dbg");if(!e){e=document.createElement("pre");e.id="lc-dbg";e.style.cssText="position:fixed;bottom:4px;left:4px;right:4px;z-index:999999;background:#000d;color:#ff8;font:11px monospace;padding:6px;margin:0;white-space:pre-wrap";document.body.appendChild(e)}e.textContent+=m+"\n"};addEventListener("error",e=>s("ERR: "+e.message));addEventListener("unhandledrejection",e=>s("REJ: "+e.reason));const W=window.Worker;if(W){window.Worker=function(u,o){const w=new W(u,o);w.addEventListener("error",e=>s("WORKER: "+(e.message||"fail")+" "+u));return w};window.Worker.prototype=W.prototype}const g=HTMLCanvasElement.prototype.getContext;HTMLCanvasElement.prototype.getContext=function(t,a){if(t==="webgl2"||t==="webgl")a={...a,antialias:false,powerPreference:"low-power",preserveDrawingBuffer:false,desynchronized:true};return g.call(this,t,a)};const f=r=>{try{const u=new URL(String(r),location.href);if(u.origin===location.origin&&(u.pathname==="/play"||u.pathname==="/play/"))return "/play/index.html"+u.search+u.hash}catch{}return null};for(const k of ["pushState","replaceState"]){const o=history[k].bind(history);history[k]=(a,b,u)=>{const t=f(u);if(t&&location.pathname!=="/play/index.html"){location.href=t;return}return o(a,b,u)}}addEventListener("click",v=>{const a=v.target?.closest?.("a[href]");const t=a&&f(a.getAttribute("href"));if(t){v.preventDefault();v.stopPropagation();location.href=t}},true)})();' > out/tune.js
+          find out -type f -name "*.html" -exec grep -L "tune.js" {} \; | xargs -r sed -i 's|<head>|<head><script src="/tune.js"></script>|'
           find out -type f \( -name "*.map" -o -name "*.gz" -o -name "*.br" \) -delete
           rm -f out/sw.js
       - name: Capacitor and Gradle build
@@ -181,7 +115,13 @@ jobs:
           rm -rf android
           npx cap add android
           npx cap sync android
-          node -e '
-          const fs = require("fs");
-          const m = "android/app/src/main/AndroidManifest.xml";
-          let xml = fs.readFileSync(m, "utf8");
+          sed -i 's/<application/<application android:appCategory="game" android:largeHeap="true" android:hardwareAccelerated="true"/' android/app/src/main/AndroidManifest.xml
+          sed -i 's/<activity/<activity android:screenOrientation="sensorLandscape"/' android/app/src/main/AndroidManifest.xml
+          sed -i 's/defaultConfig {/defaultConfig {\n        ndk { abiFilters "arm64-v8a" }/' android/app/build.gradle
+          sed -i 's/android {/android {\n    androidResources { noCompress = new ArrayList() }\n    packaging { jniLibs { useLegacyPackaging = true } }/' android/app/build.gradle
+          cd android && chmod +x gradlew && ./gradlew assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: librecorsa-offline-arm64-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          compression-level: 9
